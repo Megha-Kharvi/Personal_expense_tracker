@@ -1,85 +1,243 @@
 import React, { useState, useEffect } from "react";
 import "./App.css";
+import { jsPDF } from "jspdf";
+import { saveAs } from "file-saver";
 
-function App() {
-  // Initialize expenses from localStorage directly
-  const [expenses, setExpenses] = useState(() => {
-    const savedExpenses = localStorage.getItem("expenses");
-    return savedExpenses ? JSON.parse(savedExpenses) : [];
-  });
+function App({ onLogout }) {
+  // 🧠 Get the currently logged-in username
+  const loggedInUser = localStorage.getItem("loggedInUser");
 
-  const [title, setTitle] = useState("");
+  // ✅ State variables
+  const [expenses, setExpenses] = useState([]);
+  const [item, setItem] = useState("");
   const [amount, setAmount] = useState("");
+  const [category, setCategory] = useState("");
+  const [date, setDate] = useState("");
+  const [filterDate, setFilterDate] = useState("");
+  const [editingId, setEditingId] = useState(null);
 
-  // Save expenses to localStorage whenever they change
+  const categories = ["Food", "Travel", "Shopping", "Bills", "Others"];
+
+  // ✅ Fetch expenses from backend (MongoDB)
   useEffect(() => {
-    localStorage.setItem("expenses", JSON.stringify(expenses));
-  }, [expenses]);
+    const fetchExpenses = async () => {
+      try {
+        const res = await fetch(`http://localhost:5000/api/expenses/${loggedInUser}`);
+        const data = await res.json();
+        setExpenses(data);
+      } catch (err) {
+        console.error("❌ Error fetching expenses:", err);
+      }
+    };
 
-  const addExpense = () => {
-    if (!title.trim()) {
-      alert("Please enter a valid title");
-      return;
-    }
+    if (loggedInUser) fetchExpenses();
+  }, [loggedInUser]);
 
-    if (!amount || parseFloat(amount) <= 0) {
-      alert("Please enter a valid amount greater than 0");
+  // ✅ Add or Update Expense
+  const handleAddExpense = async (e) => {
+    e.preventDefault();
+
+    if (!item || !amount || !category || !date) {
+      alert("Please fill all fields!");
       return;
     }
 
     const newExpense = {
-      id: Date.now(),
-      title: title.trim(),
+      username: loggedInUser,
+      item,
       amount: parseFloat(amount),
+      category,
+      date,
     };
-    setExpenses((prevExpenses) => [...prevExpenses, newExpense]);
-    setTitle("");
-    setAmount("");
+
+    try {
+      const response = await fetch("http://localhost:5000/api/expenses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newExpense),
+      });
+
+      if (!response.ok) throw new Error("Failed to save expense");
+
+      const savedExpense = await response.json();
+      setExpenses((prev) => [...prev, savedExpense]);
+
+      // Reset form
+      setItem("");
+      setAmount("");
+      setCategory("");
+      setDate("");
+      setEditingId(null);
+    } catch (error) {
+      console.error("❌ Error saving expense:", error);
+      alert("Failed to save expense. Check console for details.");
+    }
   };
 
-  const deleteExpense = (id) => {
-    setExpenses((prevExpenses) => prevExpenses.filter((expense) => expense.id !== id));
+  // ✅ Delete Expense
+  const handleDelete = (id) => {
+    const updated = expenses.filter((exp) => exp._id !== id);
+    setExpenses(updated);
   };
 
-  const totalAmount = expenses.reduce((total, exp) => total + exp.amount, 0);
+  // ✅ Edit Expense (local UI)
+  const handleEdit = (exp) => {
+    setItem(exp.item);
+    setAmount(exp.amount);
+    setCategory(exp.category);
+    setDate(exp.date);
+    setEditingId(exp._id);
+  };
+
+  // ✅ Filter by Date
+  const filteredExpenses = filterDate
+    ? expenses.filter((exp) => exp.date === filterDate)
+    : expenses;
+
+  // ✅ Group by Category + Total
+  const groupedExpenses = categories.map((cat) => {
+    const items = filteredExpenses.filter((e) => e.category === cat);
+    const total = items.reduce((sum, e) => sum + e.amount, 0);
+    return { category: cat, items, total };
+  });
+
+  // ✅ Overall Total
+  const overallTotal = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
+
+  // ✅ Export to CSV
+  const exportToCSV = () => {
+    const headers = ["Item,Amount,Category,Date"];
+    const rows = filteredExpenses.map(
+      (e) => `${e.item},${e.amount},${e.category},${e.date}`
+    );
+    const csvContent = [headers, ...rows].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    saveAs(blob, `${loggedInUser}_Expense_Report.csv`);
+  };
+
+  // ✅ Export to PDF
+  const exportToPDF = () => {
+    const doc = new jsPDF();
+    doc.setFontSize(18);
+    doc.text(`${loggedInUser}'s Expense Report`, 14, 20);
+    doc.setFontSize(12);
+    doc.text(`Generated on: ${new Date().toLocaleDateString()}`, 14, 30);
+
+    let y = 40;
+    groupedExpenses.forEach((group) => {
+      if (group.items.length > 0) {
+        doc.setFontSize(14);
+        doc.text(`${group.category} — Total ₹${group.total.toFixed(2)}`, 14, y);
+        y += 6;
+        doc.setFontSize(11);
+        group.items.forEach((e) => {
+          doc.text(`${e.item} - ₹${e.amount} (${e.date})`, 20, y);
+          y += 5;
+          if (y > 270) {
+            doc.addPage();
+            y = 20;
+          }
+        });
+        y += 8;
+      }
+    });
+
+    doc.setFontSize(14);
+    doc.text(`Overall Total: ₹${overallTotal.toFixed(2)}`, 14, y);
+    doc.save(`${loggedInUser}_Expense_Report.pdf`);
+  };
 
   return (
     <div className="App">
-      <h1>Personal Expense Tracker 💰</h1>
+      {/* 🔒 Logout + Welcome */}
+      <div className="logout-section">
+        <p className="welcome-text">👋 Welcome, {loggedInUser}</p>
+        <button className="logout-btn" onClick={onLogout}>
+          🚪 Logout
+        </button>
+      </div>
 
-      <div className="form">
+      <h1>💰 Personal Expense Tracker</h1>
+
+      {/* ➕ Add Expense Form */}
+      <form onSubmit={handleAddExpense} className="expense-form">
         <input
           type="text"
-          placeholder="Expense Title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Enter item name"
+          value={item}
+          onChange={(e) => setItem(e.target.value)}
         />
         <input
           type="number"
-          placeholder="Amount"
+          placeholder="Enter amount"
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
         />
-        <button onClick={addExpense}>Add Expense</button>
+        <select value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option value="">Select category</option>
+          {categories.map((cat) => (
+            <option key={cat}>{cat}</option>
+          ))}
+        </select>
+        <input
+          type="date"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+        />
+        <button type="submit">
+          {editingId ? "Update Expense" : "Add Expense"}
+        </button>
+      </form>
+
+      {/* 📅 Filter Section */}
+      <div className="filter-section">
+        <label>Filter by Date: </label>
+        <input
+          type="date"
+          value={filterDate}
+          onChange={(e) => setFilterDate(e.target.value)}
+        />
+        <button onClick={() => setFilterDate("")}>Clear</button>
       </div>
 
-      <h2>Expenses</h2>
-      {expenses.length === 0 ? (
-        <p>No expenses added yet.</p>
-      ) : (
-        <ul>
-          {expenses.map((expense) => (
-            <li key={expense.id}>
-              {expense.title} - ₹{expense.amount.toFixed(2)}
-              <button className="delete-btn" onClick={() => deleteExpense(expense.id)}>
-                ❌
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {/* 📦 Category Blocks */}
+      {groupedExpenses.map((group) => (
+        <div key={group.category} className="category-block">
+          <h2>
+            {group.category}{" "}
+            <span className="total">— Total: ₹{group.total.toFixed(2)}</span>
+          </h2>
+          {group.items.length > 0 ? (
+            <ul>
+              {group.items.map((e) => (
+                <li key={e._id}>
+                  <div>
+                    <strong>{e.item}</strong> — ₹{e.amount} —{" "}
+                    <em>{e.date}</em>
+                  </div>
+                  <div className="actions">
+                    <button onClick={() => handleEdit(e)}>✏️ Edit</button>
+                    <button onClick={() => handleDelete(e._id)}>🗑️ Delete</button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>No expenses in this category</p>
+          )}
+        </div>
+      ))}
 
-      <h3>Total: ₹{totalAmount.toFixed(2)}</h3>
+      {/* 💵 Overall Total */}
+      <div className="overall-total">
+        <h3>💵 Overall Total: ₹{overallTotal.toFixed(2)}</h3>
+      </div>
+
+      {/* 📁 Export Buttons */}
+      <div className="export-buttons">
+        <button onClick={exportToCSV}>📄 Export CSV</button>
+        <button onClick={exportToPDF}>📘 Export PDF</button>
+      </div>
     </div>
   );
 }
